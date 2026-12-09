@@ -1,6 +1,8 @@
-var Hybi = require("../../../lib/websocket/driver/hybi"),
+var Hybi    = require("../../../lib/websocket/driver/hybi"),
+    Server  = require("../../../lib/websocket/driver/server"),
     deflate = require("permessage-deflate"),
-    test = require('jstest').Test
+    test    = require('jstest').Test,
+    Buffer  = require('safe-buffer').Buffer
 
 test.describe("Hybi", function() { with(this) {
   define("request", function() {
@@ -52,6 +54,24 @@ test.describe("Hybi", function() { with(this) {
             "Sec-WebSocket-Accept: JdiiuafpBKRqD7eol0y4vJDTsTs=\r\n" +
             "\r\n"))
         driver().start()
+      }})
+
+      it("parses messages written before calling start()", function() { with(this) {
+        driver().io.write(Buffer.from([0x81, 0x82, 0x00, 0x00, 0x00, 0x00, 0x48, 0x69]))
+        assertEqual( "", message )
+        driver().start()
+        assertEqual( "Hi", message )
+      }})
+
+      it("fails the connection if data written before calling start() exceeds maxLength", function() { with(this) {
+        options().maxLength = 32
+        var frame = [0x81, 0x82, 0x00, 0x00, 0x00, 0x00, 0x48, 0x69]
+        for (var i = 0; i < 5; i++) driver().io.write(Buffer.from(frame))
+        assertEqual( "WebSocket frame length too large", error.message )
+        assertEqual( [1009, "WebSocket frame length too large"], close )
+        assertEqual( "closed", driver().getState() )
+        assertEqual( false, driver().start() )
+        assertEqual( "", message )
       }})
 
       it("returns true", function() { with(this) {
@@ -837,6 +857,38 @@ test.describe("Hybi", function() { with(this) {
         driver().close()
         assertEqual( "closed", driver().getState() )
       }})
+    }})
+  }})
+
+  describe("when used by a server driver", function() { with(this) {
+    define("server", function() {
+      if (this._server) return this._server
+      this._server = new Server()
+      var self = this
+      this._server.on('connect', function(e) { self._server.start() })
+      this._server.on('open',    function(e) { self.open = true })
+      this._server.on('message', function(e) { self.message += e.data })
+      this._server.on('error',   function(e) { self.error = e })
+      return this._server
+    })
+
+    define("handshake", function() {
+      return Buffer.from(
+          "GET /socket HTTP/1.1\r\n" +
+          "Host: www.example.com\r\n" +
+          "Upgrade: websocket\r\n" +
+          "Connection: Upgrade\r\n" +
+          "Sec-WebSocket-Key: JFBCWHksyIpXV+6Wlq/9pw==\r\n" +
+          "Sec-WebSocket-Version: 13\r\n" +
+          "\r\n", "utf8")
+    })
+
+    it("parses messages sent in the same chunk as the request headers", function() { with(this) {
+      var frame = Buffer.from([0x81, 0x82, 0x00, 0x00, 0x00, 0x00, 0x48, 0x69])
+      server().io.write(Buffer.concat([handshake(), frame]))
+      assertEqual( true, open )
+      assertEqual( false, error )
+      assertEqual( "Hi", message )
     }})
   }})
 }})
